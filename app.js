@@ -4,7 +4,7 @@ const $ = (s, r = document) => r.querySelector(s);
 const nf0 = new Intl.NumberFormat('hu-HU', { maximumFractionDigits: 0 });
 const nf1 = new Intl.NumberFormat('hu-HU', { minimumFractionDigits: 1, maximumFractionDigits: 1 });
 
-const DEFAULT_GAS_URL = 'https://script.google.com/macros/s/AKfycbw783FlyobYqtm4kcwz0oNRwiSEOi0WVs8ZcwNFaBT2yuv1iAP90MLxi-18GWuZIwLtZA/exec';
+const DEFAULT_GAS_URL = 'https://script.google.com/macros/s/AKfycbwwvwjmdTlONeWYlciLJ7wF-uC7kFrUl7mjbuVkE6If4ddT6sOLOqV9GKhSZVCgTav6HQ/exec';
 const LS_URL = 'mpk_flotta_gas_url';
 let API_URL = localStorage.getItem(LS_URL) || DEFAULT_GAS_URL;
 
