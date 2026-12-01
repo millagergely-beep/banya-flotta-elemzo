@@ -163,7 +163,7 @@ async function loadData(showNotify = false) {
       updatedAt: STATE.updatedAt
     }));
     syncSiteOptions();
-    if (statusEl) statusEl.textContent = `Banya_Flotta_DB · Frissítve: ${STATE.updatedAt || 'most'}`;
+    if (statusEl) statusEl.textContent = `Banya_Flotta_DB · Utolsó méréses szinkron: ${STATE.updatedAt || 'még nincs sikeres mérés'}`;
     if (showNotify) toast('Adatok frissítve!');
   } catch (err) {
     const rawCache = localStorage.getItem(LS_CACHE_KEY);
@@ -502,8 +502,8 @@ function renderFuel(main) {
               <tr>
                 <td>${esc(r.honap)}</td>
                 <td><b>${esc(r.gep_nev)}</b></td>
-                <td class="n">${Number(r.munkamennyiseg || 0).toLocaleString('hu-HU')}</td>
-                <td class="n">${Number(r.liter || 0).toLocaleString('hu-HU')} l</td>
+                <td class="n">${r.munkamennyiseg === '' ? '—' : Number(r.munkamennyiseg).toLocaleString('hu-HU')}</td>
+                <td class="n">${r.liter === '' ? '—' : Number(r.liter).toLocaleString('hu-HU') + ' l'}</td>
                 <td class="muted">${esc(r.megjegyzes || '-')}</td>
               </tr>
             `).join('') : `<tr><td colspan="5" class="muted" style="text-align:center;padding:20px">Még nincs adat a Fogyasztasok munkalapon.</td></tr>`}
@@ -622,18 +622,37 @@ window.resetService = async function(id) {
   toast(res.ok ? `${m.nev}: következő szerviz ${fmtNum(m.kovetkezo_szerviz, m.mertekegyseg)} ${m.mertekegyseg}` : 'Szerviz hiba');
 };
 
+async function syncNow() {
+  const buttons = [$('#btn-refresh'), $('#btn-sync-itrack')];
+  if (buttons.some(b => b?.disabled)) return;
+  buttons.forEach(b => { if (b) b.disabled = true; });
+  $('#status-line').textContent = 'iTrack-mérések lekérése…';
+  try {
+    const result = await apiPost({action:'syncItrack'});
+    $('#dlg-settings')?.close();
+    await loadData(false);
+    if (!result.ok) throw Error(result.error);
+    $('#status-line').textContent += ' · ' + result.summary;
+  } catch (e) {
+    $('#status-line').textContent = 'iTrack: ' + e.message;
+  } finally {
+    buttons.forEach(b => { if (b) b.disabled = false; });
+  }
+}
+
 function initEvents() {
   $('#site-filter')?.addEventListener('change', e => {
     STATE.site = e.target.value;
     render();
   });
 
-  $('#btn-refresh')?.addEventListener('click', () => loadData(true));
+  $('#btn-refresh')?.addEventListener('click', syncNow);
 
   const dlg = $('#dlg-settings');
   $('#btn-settings')?.addEventListener('click', () => {
     $('#inp-api-url').value = STATE.apiUrl;
-    $('#itrack-user').value = localStorage.getItem(LS_ITRACK_USER) || 'turcsimatyas';
+    for (const id of ['#itrack-user','#itrack-pass']) $(id)?.closest('label')?.setAttribute('hidden','');
+    dlg.querySelector('.form-grid').style.display = 'none';
     dlg?.showModal();
   });
 
@@ -647,21 +666,7 @@ function initEvents() {
     loadData(true);
   });
 
-  $('#btn-sync-itrack')?.addEventListener('click', async () => {
-    const user = $('#itrack-user').value.trim();
-    const pass = $('#itrack-pass').value;
-    if (user) localStorage.setItem(LS_ITRACK_USER, user);
-    toast('iTrack szinkronizálás folyamatban…');
-    try {
-      const res = await apiPost({ action: 'syncItrack', username: user, password: pass });
-      if (!res.ok) throw new Error(res.error || 'Sikertelen szinkron');
-      dlg?.close();
-      await loadData(false);
-      toast(`iTrack kész! ${res.updated || 0} gép frissítve.`);
-    } catch (err) {
-      toast('iTrack hiba: ' + err.message);
-    }
-  });
+  $('#btn-sync-itrack')?.addEventListener('click', syncNow);
 }
 
 initEvents();
