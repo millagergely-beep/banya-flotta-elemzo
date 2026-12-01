@@ -1,6 +1,6 @@
 'use strict';
 
-const DEFAULT_API_URL = 'https://script.google.com/macros/s/AKfycbwjcf5mdoHV02UuGhsVHSgZkYK_nTzYxRasKZCbLtlQiwv4Gg3wOlbn5fsn_crHzXM90Q/exec';
+const DEFAULT_API_URL = 'https://script.google.com/macros/s/AKfycbw8xs-ORxj1NuhASJYfMnzYG2a6X4y0-z6zUJzP2qCrkEYOBYZjHcBYpADRpqsOOlw8HA/exec';
 const LS_URL_KEY = 'mpk_flotta_api_url';
 const LS_CACHE_KEY = 'mpk_flotta_cache_v1';
 const LS_ITRACK_USER = 'mpk_itrack_user';
