@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Mészkő-Polgár Flotta, Szerviz & Raktár</title>
+  <title>Mészkő-Polgár Flotta, Szerviz &amp; Raktár</title>
   <style>
     :root {
       --bg: #12151c; --surface: #1b202b; --sunk: #242b3a; --ink: #eef1f8; --muted: #94a0b8;
@@ -23,7 +23,7 @@
     .card { background: var(--surface); border: 1px solid var(--line); border-radius: 12px; padding: 16px; margin-bottom: 14px; }
     .card-h { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 10px; margin-bottom: 12px; }
     .card-h h2, .card-h h3 { margin: 0; font-size: 16px; }
-    .kpis { display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 12px; margin-bottom: 14px; }
+    .kpis { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 12px; margin-bottom: 14px; }
     .kpi { background: var(--surface); border: 1px solid var(--line); border-radius: 12px; padding: 14px 16px; border-left: 4px solid var(--accent); }
     .kpi.crit { border-left-color: var(--crit); } .kpi.warn { border-left-color: var(--warn); } .kpi.good { border-left-color: var(--good); }
     .kpi .lbl { color: var(--muted); font-size: 12px; font-weight: 600; text-transform: uppercase; }
@@ -44,7 +44,6 @@
     .pill.crit { background: rgba(239,68,68,.2); color: #fca5a5; }
     .pill.warn { background: rgba(234,179,8,.2); color: #fde047; }
     .pill.good { background: rgba(34,197,94,.2); color: #86efac; }
-    .grid2 { display: grid; grid-template-columns: repeat(auto-fit, minmax(380px, 1fr)); gap: 14px; }
     .muted { color: var(--muted); }
     #toast { position: fixed; bottom: 20px; right: 20px; background: var(--accent); color: #fff; padding: 10px 16px; border-radius: 10px; font-weight: 600; display: none; z-index: 50; box-shadow: 0 8px 24px rgba(0,0,0,.4); }
     dialog { background: var(--surface); color: var(--ink); border: 1px solid var(--line); border-radius: 14px; padding: 20px; width: min(560px, 94vw); }
@@ -56,7 +55,7 @@
 <body>
   <header>
     <div class="brand">
-      <b>Mészkő-Polgár Flotta & Karbantartás</b>
+      <b>Mészkő-Polgár Flotta &amp; Karbantartás</b>
       <small id="status-line">Kapcsolódás…</small>
     </div>
     <nav id="tabs"></nav>
@@ -67,15 +66,15 @@
         <option value="Polgárdi-Kőszárhegy">Polgárdi-Kőszárhegy</option>
       </select>
       <button class="btn" id="btn-refresh">🔄 Frissítés</button>
-      <button class="btn" id="btn-settings">⚙️ Kapcsolat & iTrack</button>
+      <button class="btn" id="btn-settings">⚙️ Kapcsolat &amp; iTrack</button>
     </div>
   </header>
 
-  <main id="main"></main>
+  <main id="main"><div class="card muted">Adatok betöltése…</div></main>
   <div id="toast"></div>
 
   <dialog id="dlg-settings">
-    <h3 style="margin-top:0">Google Sheets & iTrack kapcsolat</h3>
+    <h3 style="margin-top:0">Google Sheets &amp; iTrack kapcsolat</h3>
     <label style="display:block;font-size:12.5px;color:var(--muted);margin-bottom:4px">Google Apps Script Web App URL:</label>
     <input type="url" id="inp-api-url" class="inp" style="width:100%" placeholder="https://script.google.com/macros/s/.../exec">
     <div style="margin-top:10px;display:flex;gap:8px;justify-content:flex-end">
