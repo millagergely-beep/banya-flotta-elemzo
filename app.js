@@ -1,441 +1,668 @@
 'use strict';
 
-const APPS_SCRIPT_URL = 'https://script.google.com/macros/s/AKfycbwTiPg87Hh8_vEyQ5JLKOtdWHEIHI0CxCJI2S1CCrnnmkCfS5qnCCSg58cmK4nv6-KvWg/exec';
-const STORAGE_KEY = 'banya_flotta_cache_v3';
+const DEFAULT_API_URL = 'https://script.google.com/macros/s/AKfycbwTiPg87Hh8_vEyQ5JLKOtdWHEIHI0CxCJI2S1CCrnnmkCfS5qnCCSg58cmK4nv6-KvWg/exec';
+const LS_URL_KEY = 'mpk_flotta_api_url';
+const LS_CACHE_KEY = 'mpk_flotta_cache_v1';
+const LS_ITRACK_USER = 'mpk_itrack_user';
 const GPS_OFFLINE_DAYS = 3;
 
-let fleet = [];
-let consumptionRows = [];
-let warehouseRows = [];
+const TABS = [
+  ['attekintes', 'Áttekintés & Riasztások'],
+  ['gepek', 'Géppark & Szerviz'],
+  ['fogyasztas', 'Üzemanyag & Fogyasztás'],
+  ['raktar', 'Raktári fogyások']
+];
+
+const STATE = {
+  tab: 'attekintes',
+  site: 'ALL',
+  q: '',
+  statusFilter: 'ALL',
+  apiUrl: localStorage.getItem(LS_URL_KEY) || DEFAULT_API_URL,
+  updatedAt: '',
+  gepek: [],
+  fogyasztasok: [],
+  raktar: []
+};
+
+const $ = s => document.querySelector(s);
 
 function esc(v) {
-    return String(v ?? '')
-        .replace(/&/g, '&amp;')
-        .replace(/"/g, '&quot;')
-        .replace(/</g, '&lt;')
-        .replace(/>/g, '&gt;');
+  return String(v ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
 }
 
-function showToast(msg) {
-    const toast = document.getElementById('toast');
-    const msgEl = document.getElementById('toast-msg');
-    if (!toast || !msgEl) return;
-    msgEl.innerText = msg;
-    toast.classList.remove('translate-x-[150%]');
-    setTimeout(() => toast.classList.add('translate-x-[150%]'), 2600);
+function toast(msg) {
+  const el = $('#toast');
+  if (!el) return;
+  el.textContent = msg;
+  el.style.display = 'block';
+  clearTimeout(el._t);
+  el._t = setTimeout(() => { el.style.display = 'none'; }, 2800);
 }
 
-function setBadge(text, mode) {
-    const b = document.getElementById('sync-badge');
-    if (!b) return;
-    b.innerText = text;
-    const styles = {
-        ok: 'bg-emerald-500/10 border border-emerald-500/30 text-emerald-400 px-3 py-1.5 rounded font-semibold text-xs',
-        warn: 'bg-yellow-500/10 border border-yellow-500/30 text-yellow-400 px-3 py-1.5 rounded font-semibold text-xs',
-        err: 'bg-red-500/10 border border-red-500/30 text-red-400 px-3 py-1.5 rounded font-semibold text-xs'
-    };
-    b.className = styles[mode] || styles.warn;
+function fmtNum(val, unit) {
+  const isKm = String(unit || '').toLowerCase() === 'km';
+  return Number(val || 0).toLocaleString('hu-HU', {
+    minimumFractionDigits: isKm ? 0 : 1,
+    maximumFractionDigits: isKm ? 0 : 1
+  });
 }
 
-function calcGpsOfflineDays(utolsoGps) {
-    if (!utolsoGps) return 0;
-    const d = new Date(utolsoGps);
-    if (isNaN(d.getTime())) return 0;
-    return Math.max(0, Math.floor((Date.now() - d.getTime()) / 86400000));
+function fmtFt(val) {
+  return Math.round(Number(val || 0)).toLocaleString('hu-HU') + ' Ft';
 }
 
-function normalizeMachine(raw) {
-    const cur = Number(raw.aktualis_allas) || 0;
-    const cycle = Number(raw.ciklus) || 500;
-    const next = Number(raw.kovetkezo_szerviz) || (cur + cycle);
-    const isKm = String(raw.mertekegyseg || '').toLowerCase() === 'km';
-    return {
-        id: String(raw.id || ''),
-        nev: String(raw.nev || ''),
-        telephely: String(raw.telephely || ''),
-        mertekegyseg: String(raw.mertekegyseg || 'üó'),
-        aktualis_allas: cur,
-        kovetkezo_szerviz: next,
-        ciklus: cycle,
-        sarga_kuszob: Number(raw.sarga_kuszob) || (isKm ? 5000 : 50),
-        piros_kuszob: Number(raw.piros_kuszob) || (isKm ? 1000 : 10),
-        itrack_id: String(raw.itrack_id || ''),
-        megjegyzes: String(raw.megjegyzes || ''),
-        utolso_gps: raw.utolso_gps ? String(raw.utolso_gps) : '',
-        uzemanyag_szint: raw.uzemanyag_szint !== '' && raw.uzemanyag_szint != null ? Number(raw.uzemanyag_szint) : null,
-        fogyasztas_trend: raw.fogyasztas_trend !== '' && raw.fogyasztas_trend != null ? Number(raw.fogyasztas_trend) : null,
-        kiemelt: raw.kiemelt === true || String(raw.kiemelt).toUpperCase() === 'TRUE',
-        ora_forras: String(raw.ora_forras || '')
-    };
+function gpsOfflineDays(utolsoGps) {
+  if (!utolsoGps) return 0;
+  const d = new Date(utolsoGps);
+  if (isNaN(d.getTime())) return 0;
+  return Math.max(0, Math.floor((Date.now() - d.getTime()) / 86400000));
 }
 
-async function loadFromSheets(triggerItrackSync = false) {
-    const btn = document.getElementById('btn-itrack-sync');
-    if (triggerItrackSync && btn) {
-        btn.disabled = true;
-        btn.innerText = '⏳ iTrack szinkron...';
-        setBadge('⏳ iTrack API lekérdezése...', 'warn');
+function normalizeMachine(r) {
+  const cur = Number(r.aktualis_allas) || 0;
+  const cycle = Number(r.ciklus) || 500;
+  const next = Number(r.kovetkezo_szerviz) || (cur + cycle);
+  const isKm = String(r.mertekegyseg || '').toLowerCase() === 'km';
+  return {
+    id: String(r.id || ''),
+    nev: String(r.nev || ''),
+    telephely: String(r.telephely || ''),
+    mertekegyseg: String(r.mertekegyseg || 'üó'),
+    aktualis_allas: cur,
+    kovetkezo_szerviz: next,
+    ciklus: cycle,
+    sarga_kuszob: Number(r.sarga_kuszob) || (isKm ? 5000 : 50),
+    piros_kuszob: Number(r.piros_kuszob) || (isKm ? 1000 : 10),
+    itrack_id: String(r.itrack_id || ''),
+    megjegyzes: String(r.megjegyzes || ''),
+    utolso_gps: r.utolso_gps ? String(r.utolso_gps) : '',
+    uzemanyag_szint: r.uzemanyag_szint !== '' && r.uzemanyag_szint != null ? Number(r.uzemanyag_szint) : null,
+    fogyasztas_trend: r.fogyasztas_trend !== '' && r.fogyasztas_trend != null ? Number(r.fogyasztas_trend) : null,
+    kiemelt: r.kiemelt === true || String(r.kiemelt).toUpperCase() === 'TRUE',
+    ora_forras: String(r.ora_forras || '')
+  };
+}
+
+function enrichMachines(list) {
+  return list.map(m => {
+    const remaining = m.kovetkezo_szerviz - m.aktualis_allas;
+    const offlineDays = gpsOfflineDays(m.utolso_gps);
+    let level = 'good';
+    let sortKey = 4;
+
+    if (m.kiemelt) {
+      level = 'pinned';
+      sortKey = 0;
+    } else if (remaining <= m.piros_kuszob) {
+      level = 'crit';
+      sortKey = 1;
+    } else if (remaining <= m.sarga_kuszob) {
+      level = 'warn';
+      sortKey = 2;
+    } else if (offlineDays >= GPS_OFFLINE_DAYS) {
+      level = 'gps';
+      sortKey = 3;
     }
-    try {
-        const url = triggerItrackSync ? `${APPS_SCRIPT_URL}?action=sync` : APPS_SCRIPT_URL;
-        const resp = await fetch(url);
-        const data = await resp.json();
-        if (!data.ok) {
-            throw new Error(data.error || 'Ismeretlen szerverhiba');
-        }
-        fleet = (data.gepek || []).map(normalizeMachine);
-        consumptionRows = data.fogyasztasok || [];
-        warehouseRows = data.raktar || [];
-        localStorage.setItem(STORAGE_KEY, JSON.stringify({
-            fleet,
-            consumptionRows,
-            warehouseRows,
-            updatedAt: data.updatedAt
-        }));
-        populateDropdowns();
-        renderUI();
-        setBadge(`☁️ Banya_Flotta_DB · Frissítve: ${data.updatedAt || 'most'}`, 'ok');
-        if (triggerItrackSync) showToast('iTrack és Banya_Flotta_DB frissítve!');
-    } catch (err) {
-        const cached = localStorage.getItem(STORAGE_KEY);
-        if (cached) {
-            const obj = JSON.parse(cached);
-            fleet = (obj.fleet || []).map(normalizeMachine);
-            consumptionRows = obj.consumptionRows || [];
-            warehouseRows = obj.warehouseRows || [];
-            populateDropdowns();
-            renderUI();
-        }
-        setBadge(`⚠️ Offline / Hiba: ${err.message}`, 'err');
-        if (triggerItrackSync) showToast('Hiba: ' + err.message);
-    } finally {
-        if (btn) {
-            btn.disabled = false;
-            btn.innerText = '🔄 iTrack azonnali szinkron';
-        }
-    }
+
+    return { ...m, remaining, offlineDays, level, sortKey };
+  }).sort((a, b) => a.sortKey !== b.sortKey ? a.sortKey - b.sortKey : a.remaining - b.remaining);
 }
 
-async function postAction(payload) {
-    try {
-        const resp = await fetch(APPS_SCRIPT_URL, {
-            method: 'POST',
-            headers: { 'Content-Type': 'text/plain;charset=utf-8' },
-            body: JSON.stringify(payload)
-        });
-        return await resp.json();
-    } catch (err) {
-        return { ok: false, error: err.message };
+function filteredMachines() {
+  const all = enrichMachines(STATE.gepek);
+  return all.filter(m => {
+    if (STATE.site !== 'ALL' && m.telephely !== STATE.site) return false;
+    if (STATE.statusFilter === 'URGENT' && m.remaining > m.sarga_kuszob) return false;
+    if (STATE.statusFilter === 'GPS' && m.offlineDays < GPS_OFFLINE_DAYS) return false;
+    if (STATE.statusFilter === 'PINNED' && !m.kiemelt) return false;
+    if (STATE.q) {
+      const q = STATE.q.toLowerCase();
+      if (!(m.nev.toLowerCase().includes(q) || m.megjegyzes.toLowerCase().includes(q) || m.telephely.toLowerCase().includes(q))) {
+        return false;
+      }
     }
+    return true;
+  });
 }
 
-function formatNum(num, unit) {
-    const isKm = String(unit || '').toLowerCase() === 'km';
-    return Number(num).toLocaleString('hu-HU', {
-        minimumFractionDigits: isKm ? 0 : 1,
-        maximumFractionDigits: isKm ? 0 : 1
+async function apiGet(params = '') {
+  const sep = STATE.apiUrl.includes('?') ? '&' : '?';
+  const url = params ? `${STATE.apiUrl}${sep}${params}` : STATE.apiUrl;
+  const resp = await fetch(url);
+  return await resp.json();
+}
+
+async function apiPost(payload) {
+  const resp = await fetch(STATE.apiUrl, {
+    method: 'POST',
+    headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+    body: JSON.stringify(payload)
+  });
+  return await resp.json();
+}
+
+async function loadData(showNotify = false) {
+  const statusEl = $('#status-line');
+  if (statusEl) statusEl.textContent = 'Adatok betöltése…';
+  try {
+    const data = await apiGet();
+    if (!data.ok) throw new Error(data.error || 'Szerverhiba');
+    STATE.gepek = (data.gepek || []).map(normalizeMachine);
+    STATE.fogyasztasok = data.fogyasztasok || [];
+    STATE.raktar = data.raktar || [];
+    STATE.updatedAt = data.updatedAt || '';
+    localStorage.setItem(LS_CACHE_KEY, JSON.stringify({
+      gepek: STATE.gepek,
+      fogyasztasok: STATE.fogyasztasok,
+      raktar: STATE.raktar,
+      updatedAt: STATE.updatedAt
+    }));
+    syncSiteOptions();
+    if (statusEl) statusEl.textContent = `Banya_Flotta_DB · Frissítve: ${STATE.updatedAt || 'most'}`;
+    if (showNotify) toast('Adatok frissítve!');
+  } catch (err) {
+    const rawCache = localStorage.getItem(LS_CACHE_KEY);
+    if (rawCache) {
+      const c = JSON.parse(rawCache);
+      STATE.gepek = (c.gepek || []).map(normalizeMachine);
+      STATE.fogyasztasok = c.fogyasztasok || [];
+      STATE.raktar = c.raktar || [];
+      STATE.updatedAt = c.updatedAt || '';
+      syncSiteOptions();
+    }
+    if (statusEl) statusEl.textContent = `Offline / Hiba: ${err.message}`;
+    if (showNotify) toast('Hiba: ' + err.message);
+  }
+  render();
+}
+
+function syncSiteOptions() {
+  const sel = $('#site-filter');
+  if (!sel) return;
+  const current = sel.value || 'ALL';
+  const baseSites = ['Csúcsos-hegy', 'Polgárdi-Kőszárhegy'];
+  const dynamicSites = STATE.gepek.map(m => m.telephely).filter(Boolean);
+  const allSites = [...new Set([...baseSites, ...dynamicSites])];
+  sel.innerHTML = '<option value="ALL">Minden telephely</option>' +
+    allSites.map(s => `<option value="${esc(s)}">${esc(s)}</option>`).join('');
+  sel.value = allSites.includes(current) || current === 'ALL' ? current : 'ALL';
+  STATE.site = sel.value;
+}
+
+function renderTabs() {
+  const nav = $('#tabs');
+  if (!nav) return;
+  nav.innerHTML = TABS.map(([id, label]) =>
+    `<a href="#${id}" data-tab="${id}" ${STATE.tab === id ? 'aria-current="page"' : ''}>${esc(label)}</a>`
+  ).join('');
+  nav.querySelectorAll('a').forEach(a => {
+    a.addEventListener('click', e => {
+      e.preventDefault();
+      STATE.tab = a.dataset.tab;
+      render();
     });
+  });
 }
 
-function populateDropdowns() {
-    const mSel = document.getElementById('setting-machine');
-    if (mSel) {
-        const curM = mSel.value;
-        mSel.innerHTML = '<option value="">-- Új gép felvétele --</option>';
-        [...fleet].sort((a, b) => a.nev.localeCompare(b.nev, 'hu')).forEach(m => {
-            const opt = document.createElement('option');
-            opt.value = m.id;
-            opt.textContent = m.nev;
-            mSel.appendChild(opt);
-        });
-        if (curM) mSel.value = curM;
-    }
+function renderOverview(main) {
+  const siteAll = enrichMachines(STATE.gepek).filter(m => STATE.site === 'ALL' || m.telephely === STATE.site);
+  const redList = siteAll.filter(m => m.remaining <= m.piros_kuszob);
+  const yellowList = siteAll.filter(m => m.remaining > m.piros_kuszob && m.remaining <= m.sarga_kuszob);
+  const gpsList = siteAll.filter(m => m.offlineDays >= GPS_OFFLINE_DAYS);
+  const urgentList = [...redList, ...yellowList].sort((a, b) => a.remaining - b.remaining);
+  const whSum = STATE.raktar.reduce((s, r) => s + (Number(r.netto_ft) || 0), 0);
 
-    const sSel = document.getElementById('filter-site');
-    if (sSel) {
-        const curS = sSel.value;
-        const sites = [...new Set(fleet.map(m => m.telephely).filter(Boolean))].sort((a, b) => a.localeCompare(b, 'hu'));
-        sSel.innerHTML = '<option value="">Minden telephely</option>';
-        sites.forEach(s => {
-            const opt = document.createElement('option');
-            opt.value = s;
-            opt.textContent = s;
-            sSel.appendChild(opt);
-        });
-        if (curS) sSel.value = curS;
-    }
+  main.innerHTML = `
+    <div class="kpis">
+      <div class="kpi">
+        <div class="lbl">Géppark (${esc(STATE.site === 'ALL' ? 'Összes' : STATE.site)})</div>
+        <div class="val">${siteAll.length} db</div>
+        <div class="sub">Kiemelt: ${siteAll.filter(m => m.kiemelt).length} db</div>
+      </div>
+      <div class="kpi crit">
+        <div class="lbl">🔴 Piros szervizriasztás</div>
+        <div class="val">${redList.length} db</div>
+        <div class="sub">Piros küszöb alatt</div>
+      </div>
+      <div class="kpi warn">
+        <div class="lbl">🟡 Sárga figyelmeztetés</div>
+        <div class="val">${yellowList.length} db</div>
+        <div class="sub">Sárga küszöb alatt</div>
+      </div>
+      <div class="kpi">
+        <div class="lbl">📡 GPS stagnálás (3+ nap)</div>
+        <div class="val">${gpsList.length} db</div>
+        <div class="sub">Nincs frissülő jel</div>
+      </div>
+      <div class="kpi good">
+        <div class="lbl">Raktári anyagköltség</div>
+        <div class="val">${fmtFt(whSum)}</div>
+        <div class="sub">${STATE.raktar.length} tétel rögzítve</div>
+      </div>
+    </div>
+
+    ${urgentList.length ? `
+      <div class="card">
+        <div class="card-h">
+          <h3>🚨 Kritikus szervizigények (Sárga és Piros riasztási szintek)</h3>
+          <span class="muted">${urgentList.length} gép igényel figyelmet</span>
+        </div>
+        <div class="tw">
+          <table>
+            <thead>
+              <tr>
+                <th>Szint</th>
+                <th>Gép / Rendszám</th>
+                <th>Telephely</th>
+                <th class="n">Aktuális</th>
+                <th class="n">Köv. szerviz</th>
+                <th class="n">Hátralévő</th>
+                <th>Megjegyzés</th>
+                <th>Művelet</th>
+              </tr>
+            </thead>
+            <tbody>
+              ${urgentList.map(m => {
+                const isRed = m.remaining <= m.piros_kuszob;
+                return `
+                  <tr>
+                    <td><span class="pill ${isRed ? 'crit' : 'warn'}">${isRed ? 'PIROS' : 'SÁRGA'}</span></td>
+                    <td><b>${esc(m.nev)}</b></td>
+                    <td class="muted">${esc(m.telephely || '-')}</td>
+                    <td class="n">${fmtNum(m.aktualis_allas, m.mertekegyseg)} ${esc(m.mertekegyseg)}</td>
+                    <td class="n">${fmtNum(m.kovetkezo_szerviz, m.mertekegyseg)} ${esc(m.mertekegyseg)}</td>
+                    <td class="n" style="color:${isRed ? 'var(--crit)' : 'var(--warn)'};font-weight:700">${fmtNum(m.remaining, m.mertekegyseg)} ${esc(m.mertekegyseg)}</td>
+                    <td>${esc(m.megjegyzes || '-')}</td>
+                    <td><button class="btn sm" onclick="resetService('${esc(m.id)}')">✓ Szerviz kész</button></td>
+                  </tr>
+                `;
+              }).join('')}
+            </tbody>
+          </table>
+        </div>
+      </div>
+    ` : `<div class="card"><span class="pill good">RENDBEN</span> Nincs sárga vagy piros szervizriasztás a kiválasztott telephelyen.</div>`}
+
+    ${gpsList.length ? `
+      <div class="card">
+        <div class="card-h">
+          <h3>📡 GPS / Adatkapcsolati hibák (3+ napja stagnáló adatok)</h3>
+          <span class="muted">${gpsList.length} gépnél nem frissül az adat</span>
+        </div>
+        <div class="tw">
+          <table>
+            <thead>
+              <tr>
+                <th>Állapot</th>
+                <th>Gép / Rendszám</th>
+                <th>Telephely</th>
+                <th>Utolsó GPS jel</th>
+                <th class="n">Utolsó állás</th>
+                <th>Megjegyzés</th>
+              </tr>
+            </thead>
+            <tbody>
+              ${gpsList.map(m => `
+                <tr>
+                  <td><span class="pill warn">${m.offlineDays} napja nincs jel</span></td>
+                  <td><b>${esc(m.nev)}</b></td>
+                  <td class="muted">${esc(m.telephely || '-')}</td>
+                  <td>${esc(m.utolso_gps || 'Nincs dátum')}</td>
+                  <td class="n">${fmtNum(m.aktualis_allas, m.mertekegyseg)} ${esc(m.mertekegyseg)}</td>
+                  <td>${esc(m.megjegyzes || '-')}</td>
+                </tr>
+              `).join('')}
+            </tbody>
+          </table>
+        </div>
+      </div>
+    ` : ''}
+  `;
 }
 
-function renderUI() {
-    const q = (document.getElementById('filter-q')?.value || '').trim().toLowerCase();
-    const siteFilter = document.getElementById('filter-site')?.value || '';
-    const statusFilter = document.getElementById('filter-status')?.value || '';
+function renderFleet(main) {
+  const rows = filteredMachines();
+  main.innerHTML = `
+    <div class="card">
+      <div class="card-h">
+        <h3>📊 Teljes géppark állapot és karbantartás</h3>
+        <div class="ctl-bar">
+          <input type="search" id="fleet-q" class="inp" placeholder="Keresés névre, megjegyzésre…" value="${esc(STATE.q)}">
+          <select id="fleet-st" class="sel">
+            <option value="ALL" ${STATE.statusFilter === 'ALL' ? 'selected' : ''}>Minden állapot</option>
+            <option value="URGENT" ${STATE.statusFilter === 'URGENT' ? 'selected' : ''}>Piros / Sárga riasztás</option>
+            <option value="GPS" ${STATE.statusFilter === 'GPS' ? 'selected' : ''}>GPS stagnálás (3+ nap)</option>
+            <option value="PINNED" ${STATE.statusFilter === 'PINNED' ? 'selected' : ''}>Kiemelt gépek</option>
+          </select>
+          <button class="btn primary" id="btn-new-machine">+ Új gép / Szerkesztés</button>
+        </div>
+      </div>
 
-    const processed = fleet.map(m => {
-        const remaining = m.kovetkezo_szerviz - m.aktualis_allas;
-        const gpsOfflineDays = calcGpsOfflineDays(m.utolso_gps);
-        let statusGroup = 'green';
-        let sortValue = 4;
+      <div id="machine-editor" style="display:none;background:var(--sunk);padding:12px;border-radius:10px;margin-bottom:12px;border:1px solid var(--line)">
+        <div class="form-grid" style="grid-template-columns:repeat(auto-fit,minmax(160px,1fr))">
+          <label>Meglévő gép választása
+            <select id="ed-select" class="sel">
+              <option value="">-- Új gép felvétele --</option>
+              ${STATE.gepek.map(g => `<option value="${esc(g.id)}">${esc(g.nev)}</option>`).join('')}
+            </select>
+          </label>
+          <label>Gép neve / Rendszám <input type="text" id="ed-nev" class="inp" placeholder="pl. L180 VOLVO"></label>
+          <label>Telephely
+            <select id="ed-site" class="sel">
+              <option value="Polgárdi-Kőszárhegy">Polgárdi-Kőszárhegy</option>
+              <option value="Csúcsos-hegy">Csúcsos-hegy</option>
+            </select>
+          </label>
+          <label>Mértékegység
+            <select id="ed-unit" class="sel">
+              <option value="üó">üó</option>
+              <option value="km">km</option>
+            </select>
+          </label>
+          <label>Aktuális állás <input type="number" step="0.1" id="ed-cur" class="inp"></label>
+          <label>Szerviz ciklus <input type="number" id="ed-cyc" class="inp" value="500"></label>
+          <label>Sárga küszöb (&lt;=) <input type="number" id="ed-yel" class="inp" value="50"></label>
+          <label>Piros küszöb (&lt;=) <input type="number" id="ed-red" class="inp" value="10"></label>
+          <label>iTrack ID (opcionális) <input type="text" id="ed-itrack" class="inp"></label>
+        </div>
+        <div style="display:flex;gap:8px;justify-content:flex-end">
+          <button class="btn" id="btn-ed-cancel">Mégse</button>
+          <button class="btn primary" id="btn-ed-save">Mentés a táblázatba</button>
+        </div>
+      </div>
 
-        if (m.kiemelt) {
-            statusGroup = 'pinned';
-            sortValue = 0;
-        } else if (remaining <= m.piros_kuszob) {
-            statusGroup = 'red';
-            sortValue = 1;
-        } else if (remaining <= m.sarga_kuszob) {
-            statusGroup = 'yellow';
-            sortValue = 2;
-        } else if (gpsOfflineDays >= GPS_OFFLINE_DAYS) {
-            statusGroup = 'gps';
-            sortValue = 3;
-        }
-
-        return { ...m, remaining, gpsOfflineDays, statusGroup, sortValue };
-    });
-
-    document.getElementById('kpi-total').innerText = `${processed.length} db`;
-    document.getElementById('kpi-red').innerText = `${processed.filter(x => x.remaining <= x.piros_kuszob).length} db`;
-    document.getElementById('kpi-yellow').innerText = `${processed.filter(x => x.remaining > x.piros_kuszob && x.remaining <= x.sarga_kuszob).length} db`;
-    document.getElementById('kpi-gps').innerText = `${processed.filter(x => x.gpsOfflineDays >= GPS_OFFLINE_DAYS).length} db`;
-
-    const whSum = warehouseRows.reduce((s, r) => s + (Number(r.netto_ft) || 0), 0);
-    const fuelSum = consumptionRows.reduce((s, r) => s + (Number(r.liter) || 0), 0);
-    document.getElementById('kpi-warehouse').innerText = `${Math.round(whSum).toLocaleString('hu-HU')} Ft`;
-    document.getElementById('kpi-fuel-sum').innerText = `${Math.round(fuelSum).toLocaleString('hu-HU')} l üzemanyag`;
-
-    processed.sort((a, b) => a.sortValue !== b.sortValue ? a.sortValue - b.sortValue : a.remaining - b.remaining);
-
-    renderCards(processed);
-
-    const filtered = processed.filter(m => {
-        if (siteFilter && m.telephely !== siteFilter) return false;
-        if (statusFilter === 'urgent' && !(m.remaining <= m.sarga_kuszob)) return false;
-        if (statusFilter === 'gps' && m.gpsOfflineDays < GPS_OFFLINE_DAYS) return false;
-        if (statusFilter === 'pinned' && !m.kiemelt) return false;
-        if (q && !(
-            m.nev.toLowerCase().includes(q) ||
-            m.megjegyzes.toLowerCase().includes(q) ||
-            m.telephely.toLowerCase().includes(q)
-        )) return false;
-        return true;
-    });
-
-    renderTable(filtered);
-}
-
-function renderCards(data) {
-    const urgentContainer = document.getElementById('urgent-cards');
-    const urgentSection = document.getElementById('urgent-section');
-    const gpsContainer = document.getElementById('gps-cards');
-    const gpsSection = document.getElementById('gps-section');
-
-    urgentContainer.innerHTML = '';
-    gpsContainer.innerHTML = '';
-    let urgentCount = 0;
-    let gpsCount = 0;
-
-    data.forEach(m => {
-        if (m.remaining <= m.sarga_kuszob) {
-            urgentCount++;
-            const isRed = m.remaining <= m.piros_kuszob;
-            urgentContainer.innerHTML += `
-                <div class="card-bg border-l-4 ${isRed ? 'border-red-500' : 'border-yellow-500'} rounded-lg p-3.5 relative overflow-hidden shadow">
-                    <div class="absolute top-0 right-0 ${isRed ? 'bg-red-500 text-white' : 'bg-yellow-500 text-black'} text-[10px] font-bold px-2 py-0.5 rounded-bl">
-                        ${isRed ? 'PIROS' : 'SÁRGA'}
-                    </div>
-                    <h3 class="${isRed ? 'text-red-400' : 'text-yellow-400'} font-bold text-sm truncate pr-12">${esc(m.nev)}</h3>
-                    <p class="text-2xl font-black text-white mt-2 leading-none">${formatNum(m.remaining, m.mertekegyseg)} <span class="text-xs text-gray-400 font-normal">${esc(m.mertekegyseg)}</span></p>
-                    <p class="text-[11px] text-gray-500 mt-1">Köv. szerviz: ${formatNum(m.kovetkezo_szerviz, m.mertekegyseg)} ${esc(m.mertekegyseg)}</p>
-                </div>
-            `;
-        }
-
-        if (m.gpsOfflineDays >= GPS_OFFLINE_DAYS) {
-            gpsCount++;
-            gpsContainer.innerHTML += `
-                <div class="card-bg border-l-4 border-gray-500 rounded-lg p-3.5 opacity-90 shadow">
-                    <h3 class="text-gray-200 font-bold text-sm truncate">${esc(m.nev)}</h3>
-                    <div class="text-[11px] bg-gray-800 text-gray-300 px-2 py-0.5 rounded inline-block mt-1.5 border border-gray-600">
-                        ${m.gpsOfflineDays} NAPJA NINCS GPS JEL
-                    </div>
-                    <p class="text-xs text-gray-500 mt-1.5">Utolsó állás: ${formatNum(m.aktualis_allas, m.mertekegyseg)} ${esc(m.mertekegyseg)}</p>
-                </div>
-            `;
-        }
-    });
-
-    urgentSection.style.display = urgentCount > 0 ? 'block' : 'none';
-    gpsSection.style.display = gpsCount > 0 ? 'block' : 'none';
-}
-
-function renderTable(data) {
-    const tbody = document.getElementById('fleet-table-body');
-    tbody.innerHTML = '';
-
-    if (!data.length) {
-        tbody.innerHTML = '<tr><td colspan="10" class="py-6 text-center text-gray-500">Nincs a szűrésnek megfelelő gép a Banya_Flotta_DB táblában.</td></tr>';
-        return;
-    }
-
-    data.forEach(m => {
-        let trClass = 'hover:bg-white/5', icon = '🟢', remClass = 'text-gray-200 font-bold';
-        if (m.statusGroup === 'pinned') {
-            trClass = 'hover:bg-white/5 bg-orange-900/10 border-l-2 border-l-[#ff6600]';
-            icon = '⚠️';
-        } else if (m.statusGroup === 'red') {
-            trClass = 'hover:bg-white/5 bg-red-900/15';
-            icon = '🔴';
-            remClass = 'text-red-500 font-black';
-        } else if (m.statusGroup === 'yellow') {
-            trClass = 'hover:bg-white/5 bg-yellow-900/10';
-            icon = '🟡';
-            remClass = 'text-yellow-400 font-bold';
-        } else if (m.statusGroup === 'gps') {
-            trClass = 'hover:bg-white/5 bg-gray-900/50 text-gray-500';
-            icon = '📡';
-            remClass = 'text-gray-500';
-        }
-
-        let fuelCell = '<span class="text-gray-600">-</span>';
-        const parts = [];
-        if (m.uzemanyag_szint != null) parts.push(`<span class="text-gray-200 font-mono">${m.uzemanyag_szint}</span>`);
-        if (m.fogyasztas_trend != null && m.fogyasztas_trend !== 0) {
-            const tr = m.fogyasztas_trend;
-            const cls = tr > 10 ? 'text-red-400 font-bold' : tr > 5 ? 'text-yellow-400 font-bold' : tr < -5 ? 'text-emerald-400 font-bold' : 'text-gray-400';
-            parts.push(`<span class="${cls}">${tr > 0 ? '+' : ''}${tr}%</span>`);
-        }
-        if (parts.length) fuelCell = parts.join(' · ');
-
-        tbody.innerHTML += `
-            <tr class="${trClass}">
-                <td class="py-2.5 px-3 text-center text-base">${icon}</td>
-                <td class="py-2.5 px-3">
-                    <div class="font-bold ${m.statusGroup === 'gps' ? 'line-through text-gray-500' : 'text-white'}">${esc(m.nev)}</div>
-                    ${m.ora_forras ? `<div class="text-[10px] text-gray-500">${esc(m.ora_forras)}</div>` : ''}
-                </td>
-                <td class="py-2.5 px-3 text-xs text-gray-400">${esc(m.telephely || '-')}</td>
-                <td class="py-2.5 px-3 font-mono text-right text-gray-200">${formatNum(m.aktualis_allas, m.mertekegyseg)} <span class="text-[10px] text-gray-500">${esc(m.mertekegyseg)}</span></td>
-                <td class="py-2.5 px-3 font-mono text-right text-gray-400">${formatNum(m.kovetkezo_szerviz, m.mertekegyseg)} <span class="text-[10px] text-gray-600">${esc(m.mertekegyseg)}</span></td>
-                <td class="py-2.5 px-3 font-mono text-right ${remClass}">${formatNum(m.remaining, m.mertekegyseg)} <span class="text-[10px]">${esc(m.mertekegyseg)}</span></td>
-                <td class="py-2.5 px-3 text-center text-xs bg-black/20 border-x border-[#373a40]/50">${fuelCell}</td>
-                <td class="py-2 px-3">
-                    <div class="flex items-center gap-1.5">
-                        <input type="text" id="comment-${esc(m.id)}" value="${esc(m.megjegyzes)}"
-                               placeholder="Megjegyzés..." class="input-style w-full text-xs"
-                               onkeydown="if(event.key==='Enter') saveComment('${esc(m.id)}')">
-                        <button onclick="saveComment('${esc(m.id)}')" class="bg-[#373a40] hover:bg-[#ff6600] text-white px-2 py-1.5 rounded text-xs transition-colors" title="Mentés">💾</button>
-                    </div>
-                </td>
-                <td class="py-2 px-3 text-center">
-                    <button onclick="resetService('${esc(m.id)}')" class="bg-emerald-700/40 hover:bg-emerald-600 text-emerald-200 border border-emerald-600/40 px-2 py-1 rounded text-xs font-semibold transition-colors" title="Szerviz elvégezve: következő szerviz = aktuális + ciklus">
-                        ✓ Kész
-                    </button>
-                </td>
-                <td class="py-2 px-3 text-center">
-                    <input type="checkbox" ${m.kiemelt ? 'checked' : ''} onchange="togglePin('${esc(m.id)}', this.checked)">
-                </td>
+      <div class="tw">
+        <table>
+          <thead>
+            <tr>
+              <th>Állapot</th>
+              <th>Gép / Rendszám</th>
+              <th>Telephely</th>
+              <th class="n">Aktuális</th>
+              <th class="n">Köv. szerviz</th>
+              <th class="n">Hátralévő</th>
+              <th class="n">Üzemanyag / Trend</th>
+              <th>Megjegyzés</th>
+              <th>Szerviz</th>
+              <th>Kiemel</th>
             </tr>
-        `;
-    });
+          </thead>
+          <tbody>
+            ${rows.length ? rows.map(m => {
+              let badge = '<span class="pill good">OK</span>';
+              if (m.level === 'pinned') badge = '<span class="pill warn">KIEMELT</span>';
+              else if (m.level === 'crit') badge = '<span class="pill crit">PIROS</span>';
+              else if (m.level === 'warn') badge = '<span class="pill warn">SÁRGA</span>';
+              else if (m.level === 'gps') badge = `<span class="pill warn">GPS ${m.offlineDays}n</span>`;
+
+              const fuelParts = [];
+              if (m.uzemanyag_szint != null) fuelParts.push(`${m.uzemanyag_szint}`);
+              if (m.fogyasztas_trend != null && m.fogyasztas_trend !== 0) {
+                const tr = m.fogyasztas_trend;
+                const col = tr > 10 ? 'var(--crit)' : tr > 5 ? 'var(--warn)' : tr < -5 ? 'var(--good)' : 'var(--muted)';
+                fuelParts.push(`<span style="color:${col};font-weight:700">${tr > 0 ? '+' : ''}${tr}%</span>`);
+              }
+
+              return `
+                <tr>
+                  <td>${badge}</td>
+                  <td>
+                    <b style="${m.level === 'gps' ? 'text-decoration:line-through;color:var(--muted)' : ''}">${esc(m.nev)}</b>
+                    ${m.ora_forras ? `<div class="muted" style="font-size:11px">${esc(m.ora_forras)}</div>` : ''}
+                  </td>
+                  <td class="muted">${esc(m.telephely || '-')}</td>
+                  <td class="n">${fmtNum(m.aktualis_allas, m.mertekegyseg)} ${esc(m.mertekegyseg)}</td>
+                  <td class="n muted">${fmtNum(m.kovetkezo_szerviz, m.mertekegyseg)} ${esc(m.mertekegyseg)}</td>
+                  <td class="n" style="font-weight:700;color:${m.level === 'crit' ? 'var(--crit)' : m.level === 'warn' ? 'var(--warn)' : 'var(--ink)'}">
+                    ${fmtNum(m.remaining, m.mertekegyseg)} ${esc(m.mertekegyseg)}
+                  </td>
+                  <td class="n">${fuelParts.length ? fuelParts.join(' · ') : '<span class="muted">-</span>'}</td>
+                  <td>
+                    <div style="display:flex;gap:6px">
+                      <input type="text" class="inp" id="cmt-${esc(m.id)}" value="${esc(m.megjegyzes)}" style="padding:4px 8px;min-width:170px" onkeydown="if(event.key==='Enter') saveComment('${esc(m.id)}')">
+                      <button class="btn sm" onclick="saveComment('${esc(m.id)}')">💾</button>
+                    </div>
+                  </td>
+                  <td><button class="btn sm" onclick="resetService('${esc(m.id)}')">✓ Kész</button></td>
+                  <td style="text-align:center"><input type="checkbox" ${m.kiemelt ? 'checked' : ''} onchange="togglePin('${esc(m.id)}', this.checked)"></td>
+                </tr>
+              `;
+            }).join('') : `<tr><td colspan="10" class="muted" style="text-align:center;padding:20px">Nincs találat.</td></tr>`}
+          </tbody>
+        </table>
+      </div>
+    </div>
+  `;
+
+  $('#fleet-q')?.addEventListener('input', e => {
+    STATE.q = e.target.value;
+    render();
+    const inp = $('#fleet-q');
+    if (inp) { inp.focus(); inp.setSelectionRange(inp.value.length, inp.value.length); }
+  });
+  $('#fleet-st')?.addEventListener('change', e => { STATE.statusFilter = e.target.value; render(); });
+
+  const ed = $('#machine-editor');
+  $('#btn-new-machine')?.addEventListener('click', () => { ed.style.display = ed.style.display === 'none' ? 'block' : 'none'; });
+  $('#btn-ed-cancel')?.addEventListener('click', () => { ed.style.display = 'none'; });
+  $('#ed-select')?.addEventListener('change', e => {
+    const g = STATE.gepek.find(x => x.id === e.target.value);
+    if (!g) {
+      $('#ed-nev').value = '';
+      $('#ed-cur').value = '';
+      $('#ed-cyc').value = 500;
+      $('#ed-yel').value = 50;
+      $('#ed-red').value = 10;
+      $('#ed-itrack').value = '';
+      return;
+    }
+    $('#ed-nev').value = g.nev;
+    $('#ed-site').value = g.telephely || 'Polgárdi-Kőszárhegy';
+    $('#ed-unit').value = g.mertekegyseg;
+    $('#ed-cur').value = g.aktualis_allas;
+    $('#ed-cyc').value = g.ciklus;
+    $('#ed-yel').value = g.sarga_kuszob;
+    $('#ed-red').value = g.piros_kuszob;
+    $('#ed-itrack').value = g.itrack_id;
+  });
+  $('#btn-ed-save')?.addEventListener('click', saveMachineEditor);
 }
 
-window.loadSettingsForMachine = function() {
-    const id = document.getElementById('setting-machine').value;
-    if (!id) {
-        document.getElementById('setting-name').value = '';
-        document.getElementById('setting-site').value = '';
-        document.getElementById('setting-current').value = '';
-        document.getElementById('setting-interval').value = 500;
-        document.getElementById('setting-unit').value = 'üó';
-        document.getElementById('setting-yellow').value = 50;
-        document.getElementById('setting-red').value = 10;
-        return;
-    }
-    const m = fleet.find(x => x.id === id);
-    if (!m) return;
-    document.getElementById('setting-name').value = m.nev;
-    document.getElementById('setting-site').value = m.telephely;
-    document.getElementById('setting-current').value = m.aktualis_allas;
-    document.getElementById('setting-interval').value = m.ciklus;
-    document.getElementById('setting-unit').value = m.mertekegyseg;
-    document.getElementById('setting-yellow').value = m.sarga_kuszob;
-    document.getElementById('setting-red').value = m.piros_kuszob;
-};
+function renderFuel(main) {
+  const rows = STATE.fogyasztasok;
+  const totL = rows.reduce((s, r) => s + (Number(r.liter) || 0), 0);
+  main.innerHTML = `
+    <div class="kpis">
+      <div class="kpi">
+        <div class="lbl">Rögzített üzemanyag</div>
+        <div class="val">${Math.round(totL).toLocaleString('hu-HU')} l</div>
+        <div class="sub">${rows.length} bejegyzés a Fogyasztasok lapon</div>
+      </div>
+    </div>
+    <div class="card">
+      <div class="card-h"><h3>⛽ Üzemanyag- és teljesítménynapló</h3></div>
+      <div class="tw">
+        <table>
+          <thead>
+            <tr>
+              <th>Hónap</th>
+              <th>Gép</th>
+              <th class="n">Munkamennyiség (üó / km)</th>
+              <th class="n">Üzemanyag (liter)</th>
+              <th>Megjegyzés</th>
+            </tr>
+          </thead>
+          <tbody>
+            ${rows.length ? rows.slice().reverse().map(r => `
+              <tr>
+                <td>${esc(r.honap)}</td>
+                <td><b>${esc(r.gep_nev)}</b></td>
+                <td class="n">${Number(r.munkamennyiseg || 0).toLocaleString('hu-HU')}</td>
+                <td class="n">${Number(r.liter || 0).toLocaleString('hu-HU')} l</td>
+                <td class="muted">${esc(r.megjegyzes || '-')}</td>
+              </tr>
+            `).join('') : `<tr><td colspan="5" class="muted" style="text-align:center;padding:20px">Még nincs adat a Fogyasztasok munkalapon.</td></tr>`}
+          </tbody>
+        </table>
+      </div>
+    </div>
+  `;
+}
 
-window.saveSettings = async function() {
-    const selectedId = document.getElementById('setting-machine').value;
-    const name = document.getElementById('setting-name').value.trim();
-    if (!name) {
-        showToast('Add meg a gép nevét!');
-        return;
-    }
-    const existing = selectedId ? fleet.find(x => x.id === selectedId) : null;
-    const cur = Number(document.getElementById('setting-current').value) || 0;
-    const cycle = Number(document.getElementById('setting-interval').value) || 500;
-    const machine = {
-        id: existing ? existing.id : 'g_' + Date.now(),
-        nev: name,
-        telephely: document.getElementById('setting-site').value.trim(),
-        mertekegyseg: document.getElementById('setting-unit').value,
-        aktualis_allas: cur,
-        ciklus: cycle,
-        kovetkezo_szerviz: existing ? existing.kovetkezo_szerviz : (cur + cycle),
-        sarga_kuszob: Number(document.getElementById('setting-yellow').value) || 50,
-        piros_kuszob: Number(document.getElementById('setting-red').value) || 10,
-        itrack_id: existing ? existing.itrack_id : '',
-        megjegyzes: existing ? existing.megjegyzes : '',
-        kiemelt: existing ? existing.kiemelt : false
-    };
+function renderWarehouse(main) {
+  const rows = STATE.raktar;
+  const sumFt = rows.reduce((s, r) => s + (Number(r.netto_ft) || 0), 0);
+  main.innerHTML = `
+    <div class="kpis">
+      <div class="kpi good">
+        <div class="lbl">Összes raktári felhasználás</div>
+        <div class="val">${fmtFt(sumFt)}</div>
+        <div class="sub">${rows.length} kiadási tétel</div>
+      </div>
+    </div>
+    <div class="card">
+      <div class="card-h"><h3>📦 Raktári alkatrész- és anyagfogyások</h3></div>
+      <div class="tw">
+        <table>
+          <thead>
+            <tr>
+              <th>Dátum</th>
+              <th>Gép</th>
+              <th>Cikkszám</th>
+              <th>Megnevezés</th>
+              <th class="n">Mennyiség</th>
+              <th class="n">Nettó érték</th>
+            </tr>
+          </thead>
+          <tbody>
+            ${rows.length ? rows.slice().reverse().map(r => `
+              <tr>
+                <td>${esc(r.datum)}</td>
+                <td><b>${esc(r.gep_nev)}</b></td>
+                <td class="muted">${esc(r.cikkszam || '-')}</td>
+                <td>${esc(r.megnevezes)}</td>
+                <td class="n">${Number(r.mennyiseg || 0).toLocaleString('hu-HU')} ${esc(r.me || '')}</td>
+                <td class="n"><b>${fmtFt(r.netto_ft)}</b></td>
+              </tr>
+            `).join('') : `<tr><td colspan="6" class="muted" style="text-align:center;padding:20px">Még nincs adat a Raktar_fogyasok munkalapon.</td></tr>`}
+          </tbody>
+        </table>
+      </div>
+    </div>
+  `;
+}
 
-    if (existing) Object.assign(existing, machine);
-    else fleet.push(normalizeMachine(machine));
+function render() {
+  renderTabs();
+  const main = $('#main');
+  if (!main) return;
+  if (STATE.tab === 'attekintes') renderOverview(main);
+  else if (STATE.tab === 'gepek') renderFleet(main);
+  else if (STATE.tab === 'fogyasztas') renderFuel(main);
+  else if (STATE.tab === 'raktar') renderWarehouse(main);
+}
 
-    populateDropdowns();
-    renderUI();
-    const res = await postAction({ action: 'updateMachine', machine });
-    showToast(res.ok ? 'Törzsadat mentve a táblázatba!' : 'Helyben mentve (szinkron hiba)');
-};
+async function saveMachineEditor() {
+  const selId = $('#ed-select').value;
+  const nev = $('#ed-nev').value.trim();
+  if (!nev) { toast('Add meg a gép nevét!'); return; }
+  const existing = selId ? STATE.gepek.find(g => g.id === selId) : null;
+  const cur = Number($('#ed-cur').value) || 0;
+  const cyc = Number($('#ed-cyc').value) || 500;
+  const machine = {
+    id: existing ? existing.id : 'g_' + Date.now(),
+    nev,
+    telephely: $('#ed-site').value,
+    mertekegyseg: $('#ed-unit').value,
+    aktualis_allas: cur,
+    ciklus: cyc,
+    kovetkezo_szerviz: existing ? existing.kovetkezo_szerviz : (cur + cyc),
+    sarga_kuszob: Number($('#ed-yel').value) || 50,
+    piros_kuszob: Number($('#ed-red').value) || 10,
+    itrack_id: $('#ed-itrack').value.trim(),
+    megjegyzes: existing ? existing.megjegyzes : '',
+    kiemelt: existing ? existing.kiemelt : false
+  };
+  if (existing) Object.assign(existing, machine);
+  else STATE.gepek.push(normalizeMachine(machine));
+  render();
+  const res = await apiPost({ action: 'updateMachine', machine });
+  toast(res.ok ? 'Gép mentve a Google Táblázatba!' : 'Hiba: ' + res.error);
+}
 
 window.saveComment = async function(id) {
-    const m = fleet.find(x => x.id === id);
-    const inp = document.getElementById(`comment-${id}`);
-    if (!m || !inp) return;
-    m.megjegyzes = inp.value;
-    const res = await postAction({ action: 'updateMachine', machine: { id: m.id, megjegyzes: m.megjegyzes } });
-    showToast(res.ok ? 'Megjegyzés mentve!' : 'Megjegyzés mentési hiba');
+  const m = STATE.gepek.find(x => x.id === id);
+  const inp = $(`#cmt-${id}`);
+  if (!m || !inp) return;
+  m.megjegyzes = inp.value;
+  const res = await apiPost({ action: 'updateMachine', machine: { id: m.id, megjegyzes: m.megjegyzes } });
+  toast(res.ok ? 'Megjegyzés mentve!' : 'Mentési hiba');
 };
 
 window.togglePin = async function(id, checked) {
-    const m = fleet.find(x => x.id === id);
-    if (!m) return;
-    m.kiemelt = checked;
-    renderUI();
-    await postAction({ action: 'updateMachine', machine: { id: m.id, kiemelt: checked } });
-    showToast(checked ? 'Gép kiemelve!' : 'Kiemelés levéve');
+  const m = STATE.gepek.find(x => x.id === id);
+  if (!m) return;
+  m.kiemelt = checked;
+  render();
+  await apiPost({ action: 'updateMachine', machine: { id: m.id, kiemelt: checked } });
+  toast(checked ? 'Gép kiemelve!' : 'Kiemelés levéve');
 };
 
 window.resetService = async function(id) {
-    const m = fleet.find(x => x.id === id);
-    if (!m) return;
-    m.kovetkezo_szerviz = m.aktualis_allas + m.ciklus;
-    renderUI();
-    const res = await postAction({ action: 'resetService', id: m.id, newReading: m.aktualis_allas });
-    showToast(res.ok ? `${m.nev}: következő szerviz ${formatNum(m.kovetkezo_szerviz, m.mertekegyseg)} ${m.mertekegyseg}` : 'Szerviz nullázási hiba');
+  const m = STATE.gepek.find(x => x.id === id);
+  if (!m) return;
+  m.kovetkezo_szerviz = m.aktualis_allas + m.ciklus;
+  render();
+  const res = await apiPost({ action: 'resetService', id: m.id, newReading: m.aktualis_allas });
+  toast(res.ok ? `${m.nev}: következő szerviz ${fmtNum(m.kovetkezo_szerviz, m.mertekegyseg)} ${m.mertekegyseg}` : 'Szerviz hiba');
 };
 
-window.exportCsv = function() {
-    const header = ['Gép', 'Telephely', 'Aktuális', 'Következő szerviz', 'Hátralévő', 'Egység', 'Utolsó GPS', 'Üzemanyag', 'Trend %', 'Megjegyzés'];
-    const rows = fleet.map(m => [
-        m.nev, m.telephely, m.aktualis_allas, m.kovetkezo_szerviz,
-        m.kovetkezo_szerviz - m.aktualis_allas, m.mertekegyseg,
-        m.utolso_gps, m.uzemanyag_szint ?? '', m.fogyasztas_trend ?? '', m.megjegyzes
-    ]);
-    const csv = '\uFEFF' + [header, ...rows].map(r => r.map(v => `"${String(v ?? '').replace(/"/g, '""')}"`).join(';')).join('\r\n');
-    const a = document.createElement('a');
-    a.href = URL.createObjectURL(new Blob([csv], { type: 'text/csv;charset=utf-8' }));
-    a.download = 'banya_flotta_allapot.csv';
-    a.click();
-};
+function initEvents() {
+  $('#site-filter')?.addEventListener('change', e => {
+    STATE.site = e.target.value;
+    render();
+  });
 
-loadFromSheets(false);
+  $('#btn-refresh')?.addEventListener('click', () => loadData(true));
+
+  const dlg = $('#dlg-settings');
+  $('#btn-settings')?.addEventListener('click', () => {
+    $('#inp-api-url').value = STATE.apiUrl;
+    $('#itrack-user').value = localStorage.getItem(LS_ITRACK_USER) || 'turcsimatyas';
+    dlg?.showModal();
+  });
+
+  $('#btn-save-url')?.addEventListener('click', () => {
+    const val = $('#inp-api-url').value.trim();
+    if (val) {
+      STATE.apiUrl = val;
+      localStorage.setItem(LS_URL_KEY, val);
+    }
+    dlg?.close();
+    loadData(true);
+  });
+
+  $('#btn-sync-itrack')?.addEventListener('click', async () => {
+    const user = $('#itrack-user').value.trim();
+    const pass = $('#itrack-pass').value;
+    if (user) localStorage.setItem(LS_ITRACK_USER, user);
+    toast('iTrack szinkronizálás folyamatban…');
+    try {
+      const res = await apiPost({ action: 'syncItrack', username: user, password: pass });
+      if (!res.ok) throw new Error(res.error || 'Sikertelen szinkron');
+      dlg?.close();
+      await loadData(false);
+      toast(`iTrack kész! ${res.updated || 0} gép frissítve.`);
+    } catch (err) {
+      toast('iTrack hiba: ' + err.message);
+    }
+  });
+}
+
+initEvents();
+loadData(false);
