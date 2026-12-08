@@ -465,7 +465,7 @@ async function apiPost(payload) {
 
 async function loadData(showNotify = false, triggerSync = false) {
   const statusEl = $('#status-line');
-  if (statusEl) statusEl.textContent = triggerSync ? 'Élő szinkronizálás (iTrack + termelési napló)…' : 'Adatok betöltése…';
+  if (statusEl) statusEl.textContent = triggerSync ? 'Élő szinkronizálás (iTrack + Drive tankolás)…' : 'Adatok betöltése…';
   try {
     const data = await apiGet(triggerSync ? 'action=sync' : '');
     if (!data.ok) throw new Error(data.error || 'Szerverhiba');
@@ -483,7 +483,7 @@ async function loadData(showNotify = false, triggerSync = false) {
     }));
     syncSiteOptions();
     if (statusEl) statusEl.textContent = `Banya_Flotta_DB · Frissítve: ${STATE.updatedAt || 'most'}`;
-    if (showNotify) toast('Élő adatok frissítve!');
+    if (showNotify) toast(data.syncSummary ? `Frissítve: ${data.syncSummary}` : 'Élő adatok frissítve!');
   } catch (err) {
     const rawCache = localStorage.getItem(LS_CACHE_KEY);
     if (rawCache) {
@@ -1052,119 +1052,6 @@ window.applyFuelPreset = function(preset) {
   render();
 };
 
-function parseFuelRowsFromMatrix(matrix) {
-  if (!Array.isArray(matrix) || matrix.length < 2) return [];
-  let headerRowIdx = 0;
-  for (let i = 0; i < Math.min(10, matrix.length); i++) {
-    const joined = matrix[i].map(c => String(c || '').toLowerCase()).join('|');
-    if (joined.includes('mennyiség') || joined.includes('időpont') || joined.includes('rendszám')) {
-      headerRowIdx = i;
-      break;
-    }
-  }
-
-  const headers = matrix[headerRowIdx].map(h => String(h || '').trim());
-  const findCol = (...needles) => headers.findIndex(h => {
-    const lh = h.toLowerCase();
-    return needles.some(n => lh.includes(n.toLowerCase()));
-  });
-
-  const iId = findCol('id');
-  const iTime = findCol('időpont', 'dátum');
-  const iPlate = findCol('rendszám');
-  const iVeh = findCol('gépjármű', 'gép');
-  const iLiter = findCol('mennyiség', 'liter');
-  const iTank = findCol('tartály');
-  const iDriver = findCol('sofőr');
-
-  const nameMap = new Map();
-  for (const m of STATE.gepek) {
-    if (m.nev) nameMap.set(String(m.nev).trim().toLowerCase(), m);
-    if (m.itrack_id) nameMap.set(String(m.itrack_id).trim().toLowerCase(), m);
-  }
-
-  const out = [];
-  for (let r = headerRowIdx + 1; r < matrix.length; r++) {
-    const row = matrix[r];
-    if (!row || !row.length) continue;
-
-    const rawLiter = iLiter >= 0 ? row[iLiter] : '';
-    const liter = Number(String(rawLiter ?? '').replace(/\s+/g, '').replace(',', '.'));
-    if (!Number.isFinite(liter) || liter <= 0) continue;
-
-    const plate = iPlate >= 0 ? String(row[iPlate] || '').trim() : '';
-    const veh = iVeh >= 0 ? String(row[iVeh] || '').trim() : '';
-    const rawName = plate || veh || 'Ismeretlen';
-    const matched = nameMap.get(plate.toLowerCase()) || nameMap.get(veh.toLowerCase()) || nameMap.get(rawName.toLowerCase());
-
-    let dtStr = iTime >= 0 ? row[iTime] : '';
-    if (dtStr instanceof Date && !isNaN(dtStr.getTime())) {
-      dtStr = `${toLocalIsoDate(dtStr)} ${String(dtStr.getHours()).padStart(2, '0')}:${String(dtStr.getMinutes()).padStart(2, '0')}`;
-    } else {
-      dtStr = String(dtStr || '').trim();
-    }
-
-    const ymMatch = dtStr.match(/(\d{4})[.\-\/](\d{2})/);
-    const honap = ymMatch ? `${ymMatch[1]}-${ymMatch[2]}` : toLocalIsoDate(new Date()).slice(0, 7);
-    const srcId = iId >= 0 ? String(row[iId] || '').trim() : '';
-    const tank = iTank >= 0 ? String(row[iTank] || '').trim() : '';
-    const driver = iDriver >= 0 ? String(row[iDriver] || '').trim() : '';
-    const note = ['Kúti tankolás', dtStr, tank, driver].filter(Boolean).join(' · ');
-
-    out.push({
-      source_id: srcId,
-      honap,
-      gep_id: matched ? matched.id : '',
-      gep_nev: matched ? matched.nev : rawName,
-      munkamennyiseg: '',
-      liter,
-      megjegyzes: note
-    });
-  }
-  return out;
-}
-
-window.handleFuelFileUpload = async function(file) {
-  if (!file) return;
-  try {
-    let matrix = [];
-    const nameLower = file.name.toLowerCase();
-    if (nameLower.endsWith('.xlsx') || nameLower.endsWith('.xls')) {
-      if (!window.XLSX) {
-        toast('Az XLSX olvasó könyvtár (SheetJS) nem töltődött be. Próbáld CSV-ként.');
-        return;
-      }
-      const buf = await file.arrayBuffer();
-      const wb = XLSX.read(buf, { type: 'array', cellDates: true });
-      const sheetName = wb.SheetNames.includes('Tankolások') ? 'Tankolások' : wb.SheetNames[0];
-      matrix = XLSX.utils.sheet_to_json(wb.Sheets[sheetName], { header: 1, raw: false });
-    } else {
-      const text = await file.text();
-      const lines = text.split(/\r?\n/).filter(Boolean);
-      if (lines.length < 2) { toast('Üres vagy nem olvasható fájl.'); return; }
-      const sep = lines[0].includes(';') ? ';' : (lines[0].includes('\t') ? '\t' : ',');
-      matrix = lines.map(line => line.split(sep).map(c => c.replace(/^"|"$/g, '').trim()));
-    }
-
-    const parsedRows = parseFuelRowsFromMatrix(matrix);
-    if (!parsedRows.length) {
-      toast('Nem találtam érvényes tankolási sort a fájlban.');
-      return;
-    }
-
-    toast(`${parsedRows.length} tankolási tétel feltöltése folyamatban…`);
-    const res = await apiPost({ action: 'importFuelList', rows: parsedRows });
-    if (res.ok) {
-      toast(`Kész! Új: ${res.added} db, duplikátum/kihagyva: ${res.skipped} db`);
-      await loadData(false, false);
-    } else {
-      toast('Hiba a feltöltésnél: ' + (res.error || 'ismeretlen hiba'));
-    }
-  } catch (err) {
-    toast('Fájlfeldolgozási hiba: ' + err.message);
-  }
-};
-
 function renderFuel(main) {
   const machineMap = new Map(STATE.gepek.map(m => [String(m.id), m]));
   const nameMap = new Map(STATE.gepek.map(m => [String(m.nev || '').trim().toLowerCase(), m]));
@@ -1238,10 +1125,6 @@ function renderFuel(main) {
           ${presets.map(([code, lbl]) =>
             `<button class="btn sm ${STATE.fuelPreset === code ? 'primary' : ''}" onclick="applyFuelPreset('${code}')">${esc(lbl)}</button>`
           ).join('')}
-          <label class="btn sm primary" style="cursor:pointer" title="WBT_TankolasLista (.xlsx vagy .csv) feltöltése">
-            📥 Tankoláslista feltöltése
-            <input type="file" accept=".xlsx,.xls,.csv,.txt" style="display:none" onchange="handleFuelFileUpload(this.files[0]);this.value=''">
-          </label>
         </div>
       </div>
 
@@ -1258,6 +1141,7 @@ function renderFuel(main) {
           <option value="ALL">Minden gép</option>
           ${sortedMachines.map(g => `<option value="${esc(g.id)}" ${STATE.fuelMachineFilter === g.id ? 'selected' : ''}>${esc(g.nev)}</option>`).join('')}
         </select>
+        <span class="muted" style="font-size:11.5px">💡 Új tankolásfájlt töltsd fel a Drive <code>Banya_Tankolasok</code> mappába, majd kattints a <b>Frissítés</b> gombra.</span>
       </div>
 
       <div class="kpis" style="margin-bottom:14px">
