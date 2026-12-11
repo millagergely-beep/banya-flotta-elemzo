@@ -33,6 +33,7 @@
     .btn { cursor: pointer; font-weight: 600; display: inline-flex; align-items: center; gap: 4px; }
     .btn:hover { border-color: var(--accent); }
     .btn.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+    .btn.danger { background: rgba(239,68,68,.18); border-color: rgba(239,68,68,.55); color: #fca5a5; }
     .btn.sm { padding: 3px 7px; font-size: 11.5px; }
     .tw { overflow-x: auto; border: 1px solid var(--line); border-radius: 8px; }
     table { width: 100%; border-collapse: collapse; font-size: 12px; }
@@ -41,13 +42,15 @@
     td { padding: 5px 4px; border-bottom: 1px solid var(--line); vertical-align: middle; }
     tr:last-child td { border-bottom: 0; }
     td.n, th.n { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+    th.info-col, td.info-col { background: rgba(148,160,184,.05); }
     .pill { display: inline-block; padding: 2px 6px; border-radius: 999px; font-size: 10px; font-weight: 700; white-space: nowrap; }
     .pill.crit { background: rgba(239,68,68,.2); color: #fca5a5; }
     .pill.warn { background: rgba(234,179,8,.2); color: #fde047; }
     .pill.good { background: rgba(34,197,94,.2); color: #86efac; }
+    .pill.muted-pill { background: rgba(148,160,184,.18); color: #cbd5e1; }
     .muted { color: var(--muted); }
-    #toast { position: fixed; bottom: 20px; right: 20px; background: var(--accent); color: #fff; padding: 10px 16px; border-radius: 10px; font-weight: 600; display: none; z-index: 50; box-shadow: 0 8px 24px rgba(0,0,0,.4); }
-    dialog { background: var(--surface); color: var(--ink); border: 1px solid var(--line); border-radius: 14px; padding: 20px; width: min(560px, 94vw); }
+    #toast { position: fixed; bottom: 20px; right: 20px; background: var(--accent); color: #fff; padding: 10px 16px; border-radius: 10px; font-weight: 600; display: none; z-index: 60; box-shadow: 0 8px 24px rgba(0,0,0,.4); }
+    dialog { background: var(--surface); color: var(--ink); border: 1px solid var(--line); border-radius: 14px; padding: 18px; width: min(760px, 95vw); max-height: 90vh; overflow-y: auto; }
     dialog::backdrop { background: rgba(0,0,0,.65); }
     .form-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin: 12px 0; }
     .form-grid label { display: flex; flex-direction: column; gap: 4px; font-size: 12px; color: var(--muted); }
@@ -74,13 +77,86 @@
   <main id="main"><div class="card muted">Adatok betöltése…</div></main>
   <div id="toast"></div>
 
-  <dialog id="dlg-settings">
+  <dialog id="dlg-settings" style="width:min(540px,94vw)">
     <h3 style="margin-top:0">Google Sheets kapcsolat</h3>
     <label style="display:block;font-size:12.5px;color:var(--muted);margin-bottom:4px">Google Apps Script Web App URL:</label>
     <input type="url" id="inp-api-url" class="inp" style="width:100%" placeholder="https://script.google.com/macros/s/.../exec">
     <div style="margin-top:12px;display:flex;gap:8px;justify-content:space-between">
       <button class="btn" onclick="document.getElementById('dlg-settings').close()">Bezárás</button>
       <button class="btn primary" id="btn-save-url">URL mentése és frissítés</button>
+    </div>
+  </dialog>
+
+  <dialog id="dlg-oil">
+    <h3 style="margin-top:0" id="oil-title">Olajcsere rögzítése</h3>
+    <input type="hidden" id="oil-machine-id">
+    <div class="form-grid">
+      <label>Olajcsere dátuma <input type="date" id="oil-date" class="inp"></label>
+      <label>Olajcsere típusa
+        <input type="text" id="oil-type" class="inp" list="oil-type-options" placeholder="pl. Motorolaj + szűrők">
+        <datalist id="oil-type-options">
+          <option value="Motorolaj + szűrők">
+          <option value="Hidraulikaolaj + szűrők">
+          <option value="500 üó-s szerviz">
+          <option value="1000 üó-s nagyszerviz">
+          <option value="Hajtómű- / hídolaj csere">
+        </datalist>
+      </label>
+      <label>Cserekori index (<span class="oil-unit-lbl">üó</span>) <input type="number" step="0.1" id="oil-indexed-val" class="inp"></label>
+      <label>Cserekori valós (<span class="oil-unit-lbl">üó</span>) <input type="number" step="0.1" id="oil-actual-val" class="inp"></label>
+      <label>Csereciklus (<span class="oil-unit-lbl">üó</span>) <input type="number" id="oil-cycle" class="inp"></label>
+      <label>Következő esedékes szerviz <input type="text" id="oil-next-preview" class="inp" readonly></label>
+      <label style="grid-column:1 / -1">Megjegyzés <input type="text" id="oil-note" class="inp" placeholder="pl. szűrők, szerelő neve"></label>
+    </div>
+    <div id="oil-oracsere-box" style="margin-top:6px"></div>
+    <div id="oil-history-box" style="margin-top:10px"></div>
+    <div style="display:flex;justify-content:space-between;margin-top:14px">
+      <button class="btn" onclick="document.getElementById('dlg-oil').close()">Mégse</button>
+      <button class="btn primary" id="btn-save-oil">Olajcsere mentése</button>
+    </div>
+  </dialog>
+
+  <dialog id="dlg-export">
+    <h3 style="margin-top:0">📤 Kritikus olajcsereigények exportálása (szerelőknek)</h3>
+    <div class="ctl-bar" style="margin-bottom:10px;justify-content:space-between">
+      <label style="display:flex;align-items:center;gap:6px;cursor:pointer">
+        <input type="checkbox" id="exp-include-warn">
+        Közelgő (SÁRGA) tételek bevonása is
+      </label>
+      <span class="muted" id="exp-summary-lbl"></span>
+    </div>
+    <div class="tw" style="max-height:300px;overflow-y:auto;margin-bottom:12px" id="exp-preview-wrap"></div>
+    <div style="display:flex;gap:8px;flex-wrap:wrap;justify-content:space-between;align-items:center">
+      <div style="display:flex;gap:6px;flex-wrap:wrap">
+        <button class="btn primary" id="btn-exp-pdf">🖨️ Nyomtatható PDF</button>
+        <button class="btn primary" id="btn-exp-png">🖼️ Kép mentése (PNG)</button>
+        <button class="btn" id="btn-exp-mailto">✉️ E-mail megnyitása</button>
+        <button class="btn" id="btn-exp-copy">📋 E-mail szöveg másolása</button>
+      </div>
+      <button class="btn" onclick="document.getElementById('dlg-export').close()">Bezárás</button>
+    </div>
+  </dialog>
+
+  <dialog id="dlg-archive" style="width:min(440px,94vw)">
+    <h3 style="margin-top:0" id="arch-title">Gép háttérbe helyezése</h3>
+    <input type="hidden" id="arch-machine-id">
+    <label style="display:flex;flex-direction:column;gap:5px;font-size:12px;color:var(--muted);margin-bottom:10px">
+      Háttérbe helyezés oka:
+      <select id="arch-reason-sel" class="sel">
+        <option value="Tartósan nem működik">Tartósan nem működik</option>
+        <option value="Selejtes">Selejtes</option>
+        <option value="Eladva / kivonva">Eladva / kivonva</option>
+        <option value="Egyéb">Egyéb (alább megadva)</option>
+      </select>
+    </label>
+    <label style="display:flex;flex-direction:column;gap:5px;font-size:12px;color:var(--muted)">
+      Részletes megjegyzés (opcionális):
+      <input type="text" id="arch-reason-txt" class="inp" placeholder="pl. motorhibás, vár alkatrészre">
+    </label>
+    <p class="muted" style="font-size:11.5px;margin:10px 0 0">A gép eltűnik az aktív nézetekből és riasztásokból, a korábbi tankolásai és olajcseréi megmaradnak. A Géplistán bármikor visszaállítható.</p>
+    <div style="display:flex;justify-content:space-between;margin-top:14px">
+      <button class="btn" onclick="document.getElementById('dlg-archive').close()">Mégse</button>
+      <button class="btn danger" id="btn-arch-confirm">🗄️ Háttérbe helyezés</button>
     </div>
   </dialog>
 
